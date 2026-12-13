@@ -1,3 +1,6 @@
 [submodule "vendor/tinyllamas"]
 	path = vendor/tinyllamas
 	url = https://huggingface.co/karpathy/tinyllamas
+[submodule "vendor/llama2"]
+	path = vendor/llama2
+	url = https://github.com/karpathy/llama2.c
