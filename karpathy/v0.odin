@@ -2,8 +2,9 @@ package karpathy
 
 import "core:mem";
 import "core:os";
+import "../llama2";
 
-load_checkpoint_v0 :: proc(path: string, allocator: mem.Allocator) -> (params: Model_Parameters, error: os.Error) {
+load_checkpoint_v0 :: proc(path: string, allocator: mem.Allocator) -> (params: llama2.Model_Parameters, error: os.Error) {
 	handle := os.open(path, {.Read}) or_return;
 	defer os.close(handle);
 	context.allocator = allocator;
@@ -92,7 +93,7 @@ load_checkpoint_v0 :: proc(path: string, allocator: mem.Allocator) -> (params: M
 		rotary_position_embedding_count,
 	) or_return;
 
-	return Model_Parameters{
+	return llama2.Model_Parameters{
 		shape = shape,
 		hidden_layer_dimension = hidden_layer,
 		transformer_layers = transformer_layers,

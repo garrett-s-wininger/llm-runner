@@ -85,5 +85,16 @@ run :: proc() -> int {
 	}
 
 	fmt.println("]");
+
+	// NOTE(garrett): Inference
+	fmt.println("");
+	fmt.println("Inference");
+	fmt.println("=========\n");
+
+	state := make([]f32, model_parameters.shape, data_allocator);
+	llama2.forward_pass(&model_parameters, 1, 0, state);
+
+	// TODO(garrett): Visual output of inference results
+
 	return 0;
 }

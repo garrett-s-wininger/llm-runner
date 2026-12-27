@@ -1,4 +1,4 @@
-package karpathy
+package llama2
 
 Model_Parameters :: struct {
 	shape: u32,
