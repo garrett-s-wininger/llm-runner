@@ -13,10 +13,12 @@ import "llama2";
 DEFAULT_GENERATION_LIMIT :: 256;
 DEFAULT_PROMPT :: "One sunny morning, Lily found a tiny bird with a hurt wing.";
 DEFAULT_TEMPERATURE :: f32(0.5);
-MODEL_PATH :: "vendor/tinyllamas/stories15M.bin"
-VOCABULARY_PATH :: "vendor/llama2/tokenizer.bin"
+DEFAULT_MODEL_PATH :: "vendor/tinyllamas/stories15M.bin"
+DEFAULT_TOKENIZER_PATH :: "vendor/llama2/tokenizer.bin"
 
 Generation_Options :: struct {
+	model_path: string,
+	tokenizer_path: string,
 	prompt: string,
 	limit: int,
 	temperature: f32,
@@ -25,14 +27,19 @@ Generation_Options :: struct {
 
 main :: proc() {
 	options := Generation_Options{
+		model_path = DEFAULT_MODEL_PATH,
+		tokenizer_path = DEFAULT_TOKENIZER_PATH,
 		prompt = DEFAULT_PROMPT,
 		limit = DEFAULT_GENERATION_LIMIT,
 		temperature = DEFAULT_TEMPERATURE,
 	};
+
 	for i := 1; i < len(os.args); i += 2 {
 		option := os.args[i];
 		if option == "-h" || option == "--help" {
-			fmt.println("Usage: llm-runner [-p PROMPT] [-l LIMIT] [-t TEMPERATURE] [-s SEED]");
+			fmt.println("Usage: llm-runner [-m MODEL] [-z TOKENIZER] [-p PROMPT] [-l LIMIT] [-t TEMPERATURE] [-s SEED]");
+			fmt.printf("  -m MODEL   Checkpoint path (default %q).\n", DEFAULT_MODEL_PATH);
+			fmt.printf("  -z TOK     Matching tokenizer path (default %q).\n", DEFAULT_TOKENIZER_PATH);
 			fmt.printf("  -p PROMPT  Prompt text (default %q).\n", DEFAULT_PROMPT);
 			fmt.printf("  -l LIMIT   Maximum new tokens (default %d).\n", DEFAULT_GENERATION_LIMIT);
 			fmt.printf("  -t TEMP    Sampling temperature (default %v, 0 for greedy).\n", DEFAULT_TEMPERATURE);
@@ -40,7 +47,7 @@ main :: proc() {
 			return;
 		}
 
-		if option != "-p" && option != "-l" && option != "-t" && option != "-s" {
+		if option != "-m" && option != "-z" && option != "-p" && option != "-l" && option != "-t" && option != "-s" {
 			fmt.eprintf("Unknown option %q. Use --help for usage.\n", option);
 			os.exit(1);
 		}
@@ -52,6 +59,10 @@ main :: proc() {
 
 		value := os.args[i + 1];
 		switch option {
+		case "-m":
+			options.model_path = value;
+		case "-z":
+			options.tokenizer_path = value;
 		case "-p":
 			options.prompt = value;
 		case "-l":
@@ -60,6 +71,7 @@ main :: proc() {
 				fmt.eprintf("The token limit (-l) must be a non-negative integer, got %q.\n", value);
 				os.exit(1);
 			}
+
 			options.limit = int(limit);
 		case "-t":
 			temperature, valid := strconv.parse_f32(value);
@@ -67,6 +79,7 @@ main :: proc() {
 				fmt.eprintf("The temperature (-t) must be finite and non-negative, got %q.\n", value);
 				os.exit(1);
 			}
+
 			options.temperature = temperature;
 		case "-s":
 			seed, valid := parse_unsigned_integer(value);
@@ -74,6 +87,7 @@ main :: proc() {
 				fmt.eprintf("The seed (-s) must be an unsigned 64-bit integer, got %q.\n", value);
 				os.exit(1);
 			}
+
 			options.seed = seed;
 		}
 	}
@@ -100,6 +114,7 @@ parse_unsigned_integer :: proc(text: string) -> (u64, bool) {
 		if value > (max(u64) - digit) / 10 {
 			return 0, false;
 		}
+
 		value = value * 10 + digit;
 	}
 
@@ -110,18 +125,18 @@ run :: proc(options: Generation_Options) -> int {
 	data: mem.Dynamic_Arena;
 	mem.dynamic_arena_init(&data);
 	defer mem.dynamic_arena_destroy(&data);
-	data_allocator := mem.dynamic_arena_allocator(&data);
 
-	model_parameters, model_load_err := karpathy.load_checkpoint_v0(MODEL_PATH, data_allocator);
+	data_allocator := mem.dynamic_arena_allocator(&data);
+	model_parameters, model_load_err := karpathy.load_checkpoint_v0(options.model_path, data_allocator);
 	if model_load_err != nil {
-		fmt.eprintln("Failed to load model", MODEL_PATH, "-", model_load_err);
+		fmt.eprintln("Failed to load model", options.model_path, "-", model_load_err);
 		return 1;
 	}
 
 	tokens := make([]llama2.Token, int(model_parameters.vocabulary_size), data_allocator);
-	vocab_load_err := karpathy.load_vocabulary(VOCABULARY_PATH, tokens, data_allocator);
+	vocab_load_err := karpathy.load_vocabulary(options.tokenizer_path, tokens, data_allocator);
 	if vocab_load_err != nil {
-		fmt.eprintln("\nFailed to load vocabulary", VOCABULARY_PATH, "-", vocab_load_err);
+		fmt.eprintln("\nFailed to load vocabulary", options.tokenizer_path, "-", vocab_load_err);
 		return 1;
 	}
 

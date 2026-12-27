@@ -12,13 +12,13 @@ considered to be in an experimental state.
 
 ## Submodule Setup
 
-We currently use a hardcoded model file for testing. Until we have more
-flexibility and can drop the submodules, developers will want to run the
-following to ensure that required files are present:
+Initialize the submodules and hydrate the checkpoints and tokenizer used by
+the runner and regression tests.
 
 ```bash
 git submodule update --init --recursive
-git -C vendor/tinyllamas lfs pull --include stories15M.bin
+git -C vendor/tinyllamas lfs pull \
+  --include='stories15M.bin,stories260K/stories260K.bin,stories260K/tok512.bin'
 ```
 
 ## Build
@@ -53,10 +53,18 @@ run. Without a seed, Odin initializes the generator from system entropy.
 bin/llm-runner -p "Once upon a time" -l 32 -t 0.8 -s 42
 ```
 
+Use `-m` to select a checkpoint and `-z` to select its matching tokenizer.
+The defaults are Stories 15M and the Llama 2 tokenizer.
+
+```bash
+bin/llm-runner -m vendor/tinyllamas/stories260K/stories260K.bin \
+  -z vendor/tinyllamas/stories260K/tok512.bin -p "Once." -t 0 -l 16
+```
+
 ## Test
 
 After completing the submodule setup, run `make test` from the repository root.
-The suite in `tests/regression` checks the Stories 15M prompt `Once.` and its
-first two greedy predictions against the expected token IDs and scores from
-`llama2.c`. Sampling tests cover temperature scaling and probability
-boundaries with fixed RNG rolls.
+The suite in `tests/regression` checks the prompt `Once.` and its first two
+greedy predictions for both Stories 15M and Stories 260K against the expected
+token IDs and scores from `llama2.c`. Sampling tests cover temperature
+scaling and probability boundaries with fixed RNG rolls.
