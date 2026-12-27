@@ -71,22 +71,28 @@ generate :: proc(
 	prompt_ids: []u32,
 	vocabulary: []llama2.Token,
 ) {
+	previous_token_id: u32;
 	next_token_id := END_OF_SEQUENCE_TOKEN_ID;
 	for token_id, position in prompt_ids {
 		logits := llama2.forward_pass(model, token_id, u32(position), inference);
 		if position == len(prompt_ids) - 1 {
+			previous_token_id = token_id;
 			next_token_id = highest_scoring_token(logits);
 		}
 	}
 
+	byte_buffer: [1]u8;
 	position_limit := min(len(prompt_ids) + MAX_GENERATED_TOKENS, int(model.max_sequence_length));
 	for position := len(prompt_ids); position < position_limit; position += 1 {
 		if next_token_id == END_OF_SEQUENCE_TOKEN_ID {
 			break;
 		}
 
-		fmt.print(string(vocabulary[next_token_id].text));
+		piece := llama2.decode_token(previous_token_id, vocabulary[next_token_id], &byte_buffer);
+		fmt.print(string(piece));
+
 		logits := llama2.forward_pass(model, next_token_id, u32(position), inference);
+		previous_token_id = next_token_id;
 		next_token_id = highest_scoring_token(logits);
 	}
 }

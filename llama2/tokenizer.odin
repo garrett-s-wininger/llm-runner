@@ -1,5 +1,6 @@
 package llama2;
 
+import "core:encoding/hex";
 import "core:math";
 
 @(private="file")
@@ -68,6 +69,22 @@ merge :: proc(token_ids: ^[dynamic]u32, vocabulary: []Token) {
         token_ids[merge_start] = merge_candidate;
         ordered_remove(token_ids, int(merge_start) + 1);
     }
+}
+
+decode_token :: proc(previous_token_id: u32, token: Token, byte_buffer: ^[1]u8) -> []u8 {
+    text := token.text;
+    if previous_token_id == BOS_TOKEN_ID && len(text) > 0 && text[0] == ' ' {
+        text = text[1:];
+    }
+
+    if len(text) == 6 && string(text[:3]) == "<0x" && text[5] == '>' {
+        decoded, ok := hex.decode_into_buffer(text[3:5], byte_buffer[:]);
+        if ok {
+            return decoded;
+        }
+    }
+
+    return text;
 }
 
 // NOTE(garrett): The caller owns the returned token IDs.
