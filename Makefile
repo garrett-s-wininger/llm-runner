@@ -8,5 +8,5 @@ clean:
 bin:
 	mkdir -p $@
 
-bin/llm-runner: main.odin | bin
+bin/llm-runner: main.odin $(wildcard karpathy/*.odin) | bin
 	odin build . -out:$@
