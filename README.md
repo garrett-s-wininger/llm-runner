@@ -45,9 +45,18 @@ supply a prompt and `-l` to set a different generation limit.
 bin/llm-runner -p "Once upon a time" -l 32
 ```
 
+Use `-t` to set the sampling temperature (default `0.5`). Set `-t 0` for
+greedy decoding. Use `-s` with an unsigned 64-bit integer to replay a sampled
+run. Without a seed, Odin initializes the generator from system entropy.
+
+```bash
+bin/llm-runner -p "Once upon a time" -l 32 -t 0.8 -s 42
+```
+
 ## Test
 
 After completing the submodule setup, run `make test` from the repository root.
 The suite in `tests/regression` checks the Stories 15M prompt `Once.` and its
 first two greedy predictions against the expected token IDs and scores from
-`llama2.c`.
+`llama2.c`. Sampling tests cover temperature scaling and probability
+boundaries with fixed draws.

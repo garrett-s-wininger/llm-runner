@@ -1,49 +1,15 @@
 package llama2;
 
 import "core:math";
+import "../numerics";
 
 @(private="file")
-EPSILON :: f32(1e-5);
+NORMALIZATION_EPSILON :: f32(1e-5);
 
 @(private="file")
 copy_embeddings :: proc(token_id: u32, embeddings: []f32, destination: []f32) {
     start := int(token_id) * len(destination);
     copy(destination[:], embeddings[start:start+len(destination)]);
-}
-
-@(private="file")
-root_mean_squared_normalization :: proc(state, scales, destination: []f32) {
-    assert(len(state) == len(scales))
-    assert(len(scales) == len(destination))
-
-    sum := f32(0);
-    for i in 0..<len(state) {
-        sum += (state[i] * state[i]);
-    }
-
-    mean_square := sum / f32(len(state));
-    factor := 1 / math.sqrt(mean_square + EPSILON);
-    for i in 0..<len(state) {
-        destination[i] = state[i] * factor * scales[i];
-    }
-}
-
-@(private="file")
-project :: proc(input, weights, output: []f32) {
-    width := len(input);
-    assert(len(weights) == len(output) * width);
-
-    for row in 0..<len(output) {
-        start := row * width;
-        row_weights := weights[start : start + width];
-
-        sum := f32(0);
-        for weight, i in row_weights {
-            sum += weight * input[i];
-        }
-
-        output[row] = sum;
-    }
 }
 
 @(private="file")
@@ -66,39 +32,7 @@ rotary_position_encode :: proc(vector: []f32, position: u32, head_size: int, cos
 
 @(private="file")
 attention_score :: proc(query_head, key_head: []f32) -> f32 {
-    assert(len(query_head) == len(key_head));
-
-    sum := f32(0);
-    for i in 0..<len(query_head) {
-        sum += (query_head[i] * key_head[i]);
-    }
-
-    return sum / math.sqrt(f32(len(query_head)));
-}
-
-@(private="file")
-softmax :: proc(scores: []f32) {
-    assert(len(scores) > 0);
-
-    highest := scores[0];
-    for score in scores[1:] {
-        highest = max(highest, score);
-    }
-
-    total := f32(0);
-    for score, i in scores {
-        scores[i] = math.exp(score - highest);
-        total += scores[i];
-    }
-
-    for i in 0..<len(scores) {
-        scores[i] /= total;
-    }
-}
-
-@(private="file")
-sigmoid_linear_unit :: proc(x: f32) -> f32 {
-    return x / (1 + math.exp(-x));
+    return numerics.dot_product(query_head, key_head) / math.sqrt(f32(len(query_head)));
 }
 
 @(private="file")
@@ -115,7 +49,12 @@ apply_attention :: proc(model: ^Model_Parameters, inference: ^Inference_State, l
     head_size := inference.head_size;
     key_value_width := inference.key_value_width;
 
-    root_mean_squared_normalization(state, layer_weights(model.normalization_weights, layer, width), normalized);
+    numerics.root_mean_squared_normalization(
+        state,
+        layer_weights(model.normalization_weights, layer, width),
+        normalized,
+        NORMALIZATION_EPSILON,
+    );
 
     layer_cache_start := layer * int(model.max_sequence_length) * key_value_width;
     cache_start := layer_cache_start + int(position) * key_value_width;
@@ -125,9 +64,9 @@ apply_attention :: proc(model: ^Model_Parameters, inference: ^Inference_State, l
 
     query_weight_count := len(inference.query) * width;
     key_value_weight_count := key_value_width * width;
-    project(normalized, layer_weights(model.query_projection_weights, layer, query_weight_count), inference.query);
-    project(normalized, layer_weights(model.key_projection_weights, layer, key_value_weight_count), key);
-    project(normalized, layer_weights(model.value_projection_weights, layer, key_value_weight_count), value);
+    numerics.project(normalized, layer_weights(model.query_projection_weights, layer, query_weight_count), inference.query);
+    numerics.project(normalized, layer_weights(model.key_projection_weights, layer, key_value_weight_count), key);
+    numerics.project(normalized, layer_weights(model.value_projection_weights, layer, key_value_weight_count), value);
 
     cosines := model.rotary_position_embedding_cosine;
     sines := model.rotary_position_embedding_sine;
@@ -146,7 +85,7 @@ apply_attention :: proc(model: ^Model_Parameters, inference: ^Inference_State, l
             scores[past] = attention_score(query, cached_key);
         }
 
-        softmax(scores);
+        numerics.softmax(scores);
 
         for component in 0..<head_size {
             sum := f32(0);
@@ -160,7 +99,7 @@ apply_attention :: proc(model: ^Model_Parameters, inference: ^Inference_State, l
     }
 
     output_weight_count := len(inference.attention_output) * width;
-    project(
+    numerics.project(
         inference.attention_output,
         layer_weights(model.attention_output_projection_weights, layer, output_weight_count),
         inference.projected_output,
@@ -179,20 +118,21 @@ apply_feed_forward :: proc(model: ^Model_Parameters, inference: ^Inference_State
     gate := inference.gate_output;
     up := inference.up_output;
 
-    root_mean_squared_normalization(
+    numerics.root_mean_squared_normalization(
         state,
         layer_weights(model.feed_forward_normalization_scales, layer, width),
         normalized,
+        NORMALIZATION_EPSILON,
     );
 
     projection_weight_count := len(gate) * width;
-    project(normalized, layer_weights(model.feed_forward_gate_projection, layer, projection_weight_count), gate);
-    project(normalized, layer_weights(model.feed_forward_up_projection, layer, projection_weight_count), up);
+    numerics.project(normalized, layer_weights(model.feed_forward_gate_projection, layer, projection_weight_count), gate);
+    numerics.project(normalized, layer_weights(model.feed_forward_up_projection, layer, projection_weight_count), up);
     for x, i in gate {
-        gate[i] = sigmoid_linear_unit(x) * up[i];
+        gate[i] = numerics.sigmoid_linear_unit(x) * up[i];
     }
 
-    project(gate, layer_weights(model.feed_forward_down_projection, layer, projection_weight_count), inference.projected_output);
+    numerics.project(gate, layer_weights(model.feed_forward_down_projection, layer, projection_weight_count), inference.projected_output);
     for i in 0..<width {
         state[i] += inference.projected_output[i];
     }
@@ -207,12 +147,13 @@ forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, inf
         apply_feed_forward(model, inference, layer);
     }
 
-    root_mean_squared_normalization(
+    numerics.root_mean_squared_normalization(
         inference.token_state,
         model.final_normalization_weights,
         inference.normalized_state,
+        NORMALIZATION_EPSILON,
     );
 
-    project(inference.normalized_state, model.embeddings, inference.logits);
+    numerics.project(inference.normalized_state, model.embeddings, inference.logits);
     return inference.logits;
 }

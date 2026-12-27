@@ -1,30 +1,46 @@
 package main
 
 import "core:fmt";
+import "core:math";
+import "core:math/rand";
 import "core:mem";
 import "core:os";
+import "core:strconv";
 
 import "karpathy";
 import "llama2";
 
+DEFAULT_GENERATION_LIMIT :: 256;
+DEFAULT_PROMPT :: "One sunny morning, Lily found a tiny bird with a hurt wing.";
+DEFAULT_TEMPERATURE :: f32(0.5);
 MODEL_PATH :: "vendor/tinyllamas/stories15M.bin"
 VOCABULARY_PATH :: "vendor/llama2/tokenizer.bin"
-DEFAULT_PROMPT :: "One sunny morning, Lily found a tiny bird with a hurt wing.";
-DEFAULT_GENERATION_LIMIT :: 256;
+
+Generation_Options :: struct {
+	prompt: string,
+	limit: int,
+	temperature: f32,
+	seed: Maybe(u64),
+}
 
 main :: proc() {
-	prompt := DEFAULT_PROMPT;
-	generation_limit := DEFAULT_GENERATION_LIMIT;
+	options := Generation_Options{
+		prompt = DEFAULT_PROMPT,
+		limit = DEFAULT_GENERATION_LIMIT,
+		temperature = DEFAULT_TEMPERATURE,
+	};
 	for i := 1; i < len(os.args); i += 2 {
 		option := os.args[i];
 		if option == "-h" || option == "--help" {
-			fmt.println("Usage: llm-runner [-p PROMPT] [-l LIMIT]");
+			fmt.println("Usage: llm-runner [-p PROMPT] [-l LIMIT] [-t TEMPERATURE] [-s SEED]");
 			fmt.printf("  -p PROMPT  Prompt text (default %q).\n", DEFAULT_PROMPT);
 			fmt.printf("  -l LIMIT   Maximum new tokens (default %d).\n", DEFAULT_GENERATION_LIMIT);
+			fmt.printf("  -t TEMP    Sampling temperature (default %v, 0 for greedy).\n", DEFAULT_TEMPERATURE);
+			fmt.println("  -s SEED    Unsigned 64-bit seed (default uses system entropy).");
 			return;
 		}
 
-		if option != "-p" && option != "-l" {
+		if option != "-p" && option != "-l" && option != "-t" && option != "-s" {
 			fmt.eprintf("Unknown option %q. Use --help for usage.\n", option);
 			os.exit(1);
 		}
@@ -35,44 +51,62 @@ main :: proc() {
 		}
 
 		value := os.args[i + 1];
-		if option == "-p" {
-			prompt = value;
-		} else {
-			limit, valid := parse_generation_limit(value);
-			if !valid {
+		switch option {
+		case "-p":
+			options.prompt = value;
+		case "-l":
+			limit, valid := parse_unsigned_integer(value);
+			if !valid || limit > u64(max(int)) {
 				fmt.eprintf("The token limit (-l) must be a non-negative integer, got %q.\n", value);
 				os.exit(1);
 			}
-
-			generation_limit = limit;
+			options.limit = int(limit);
+		case "-t":
+			temperature, valid := strconv.parse_f32(value);
+			if !valid || temperature < 0 || math.is_nan(temperature) || math.is_inf(temperature) {
+				fmt.eprintf("The temperature (-t) must be finite and non-negative, got %q.\n", value);
+				os.exit(1);
+			}
+			options.temperature = temperature;
+		case "-s":
+			seed, valid := parse_unsigned_integer(value);
+			if !valid {
+				fmt.eprintf("The seed (-s) must be an unsigned 64-bit integer, got %q.\n", value);
+				os.exit(1);
+			}
+			options.seed = seed;
 		}
 	}
 
-	status := run(prompt, generation_limit);
+	status := run(options);
 	if status != 0 {
 		os.exit(status);
 	}
 }
 
-parse_generation_limit :: proc(text: string) -> (int, bool) {
+parse_unsigned_integer :: proc(text: string) -> (u64, bool) {
 	if len(text) == 0 {
 		return 0, false;
 	}
 
-	limit := 0;
+	value := u64(0);
 	for i in 0..<len(text) {
-		digit := int(text[i]) - int('0');
-		if digit < 0 || digit > 9 || limit > (max(int) - digit) / 10 {
+		ch := text[i];
+		if ch < '0' || ch > '9' {
 			return 0, false;
 		}
 
-		limit = limit * 10 + digit;
+		digit := u64(ch - '0');
+		if value > (max(u64) - digit) / 10 {
+			return 0, false;
+		}
+		value = value * 10 + digit;
 	}
 
-	return limit, true;
+	return value, true;
 }
 
-run :: proc(prompt: string, generation_limit: int) -> int {
+run :: proc(options: Generation_Options) -> int {
 	data: mem.Dynamic_Arena;
 	mem.dynamic_arena_init(&data);
 	defer mem.dynamic_arena_destroy(&data);
@@ -91,7 +125,7 @@ run :: proc(prompt: string, generation_limit: int) -> int {
 		return 1;
 	}
 
-	token_ids := llama2.tokenize(prompt, tokens);
+	token_ids := llama2.tokenize(options.prompt, tokens);
 	if token_ids == nil {
 		fmt.eprintln("Could not encode the prompt with this tokenizer.");
 		return 1;
@@ -104,11 +138,18 @@ run :: proc(prompt: string, generation_limit: int) -> int {
 		return 1;
 	}
 
-	fmt.println("Prompt:", prompt, "\n");
-	fmt.print(prompt);
+	fmt.println("Prompt:", options.prompt, "\n");
+	fmt.print(options.prompt);
+
+	rng_state: rand.Default_Random_State;
+	rng := rand.default_random_generator();
+	if seed, supplied := options.seed.?; supplied {
+		rng_state = rand.create(seed);
+		rng = rand.default_random_generator(&rng_state);
+	}
 
 	inference := llama2.init_inference_state(&model_parameters, data_allocator);
-	generate(&model_parameters, &inference, token_ids[:], tokens, generation_limit);
+	generate(&model_parameters, &inference, token_ids[:], tokens, options.limit, rng, options.temperature);
 	fmt.println();
 
 	return 0;
@@ -120,6 +161,8 @@ generate :: proc(
 	prompt_ids: []u32,
 	vocabulary: []llama2.Token,
 	generation_limit: int,
+	rng: rand.Generator,
+	temperature: f32,
 ) {
 	previous_token_id: u32;
 	next_token_id := llama2.EOS_TOKEN_ID;
@@ -127,7 +170,7 @@ generate :: proc(
 		logits := llama2.forward_pass(model, token_id, u32(position), inference);
 		if position == len(prompt_ids) - 1 {
 			previous_token_id = token_id;
-			next_token_id = llama2.highest_scoring_token(logits);
+			next_token_id = llama2.select_next_token(logits, temperature, rng);
 		}
 	}
 
@@ -144,6 +187,6 @@ generate :: proc(
 
 		logits := llama2.forward_pass(model, next_token_id, u32(position), inference);
 		previous_token_id = next_token_id;
-		next_token_id = llama2.highest_scoring_token(logits);
+		next_token_id = llama2.select_next_token(logits, temperature, rng);
 	}
 }

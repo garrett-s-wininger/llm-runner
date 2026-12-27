@@ -47,14 +47,14 @@ stories_15m_greedy_regression :: proc(t: ^testing.T) {
 	}
 
 	// NOTE(garrett): Reference values from llama2.c. Check scores as well as IDs to catch cache errors.
-	first := llama2.highest_scoring_token(logits);
+	first := llama2.select_next_token(logits, 0, {});
 	if !testing.expect_value(t, first, u32(739)) {
 		return;
 	}
 	testing.expectf(t, math.abs(logits[first] - 12.5224066) < 1e-4, "Expected first prediction logit near 12.5224066, got %v", logits[first]);
 
 	logits = llama2.forward_pass(&model, first, u32(len(prompt_ids)), &inference);
-	second := llama2.highest_scoring_token(logits);
+	second := llama2.select_next_token(logits, 0, {});
 	if !testing.expect_value(t, second, u32(471)) {
 		return;
 	}
