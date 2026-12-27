@@ -10,12 +10,26 @@ import "llama2";
 ENCODING_SEQUENCE := "Once.";
 MODEL_PATH := "vendor/tinyllamas/stories15M.bin"
 VOCABULARY_PATH := "vendor/llama2/tokenizer.bin"
+END_OF_SEQUENCE_TOKEN_ID :: u32(2);
+MAX_GENERATED_TOKENS :: 256;
 
 main :: proc() {
 	status := run();
 	if status != 0 {
 		os.exit(status);
 	}
+}
+
+highest_scoring_token :: proc(logits: []f32) -> u32 {
+	assert(len(logits) > 0);
+	best := 0;
+	for logit, index in logits {
+		if logit > logits[best] {
+			best = index;
+		}
+	}
+
+	return u32(best);
 }
 
 run :: proc() -> int {
@@ -90,11 +104,42 @@ run :: proc() -> int {
 	fmt.println("");
 	fmt.println("Inference");
 	fmt.println("=========\n");
+	fmt.println("\nPrompt:", ENCODING_SEQUENCE);
 
 	state := make([]f32, model_parameters.shape, data_allocator);
-	llama2.forward_pass(&model_parameters, 1, 0, state);
+	head_size := int(model_parameters.shape) / int(model_parameters.attention_heads);
+	key_value_width := int(model_parameters.key_value_heads) * head_size;
+	cache_size := int(model_parameters.transformer_layers) * int(model_parameters.max_sequence_length) * key_value_width;
+	key_cache := make([]f32, cache_size, data_allocator);
+	value_cache := make([]f32, cache_size, data_allocator);
 
-	// TODO(garrett): Visual output of inference results
+	next_token_id := END_OF_SEQUENCE_TOKEN_ID;
 
+	for token_id, position in token_ids {
+		logits := llama2.forward_pass(&model_parameters, token_id, u32(position), state, key_cache, value_cache);
+		defer delete(logits);
+
+		if position != len(token_ids) - 1 {
+			continue;
+		}
+
+		next_token_id = highest_scoring_token(logits);
+	}
+
+	position_limit := min(len(token_ids) + MAX_GENERATED_TOKENS, int(model_parameters.max_sequence_length));
+	for position := len(token_ids); position < position_limit; position += 1 {
+		if next_token_id == END_OF_SEQUENCE_TOKEN_ID {
+			break;
+		}
+
+		fmt.print(string(tokens[next_token_id].text));
+
+		logits := llama2.forward_pass(&model_parameters, next_token_id, u32(position), state, key_cache, value_cache);
+		defer delete(logits);
+
+		next_token_id = highest_scoring_token(logits);
+	}
+
+	fmt.println();
 	return 0;
 }

@@ -101,8 +101,9 @@ sigmoid_linear_unit :: proc(x: f32) -> f32 {
     return x / (1 + math.exp(-x));
 }
 
-forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, state: []f32) {
+forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, state, key_cache, value_cache: []f32) -> []f32 {
     assert(len(state) == int(model.shape));
+    assert(position < model.max_sequence_length);
     normalized_state := make([]f32, len(state));
     defer delete(normalized_state);
 
@@ -169,24 +170,41 @@ forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, sta
             model.rotary_position_embedding_sine
         );
 
+        cache_start := (layer * int(model.max_sequence_length) + int(position)) * key_value_width;
+        cache_end := cache_start + key_value_width;
+        copy(key_cache[cache_start : cache_end], key_output);
+        copy(value_cache[cache_start : cache_end], value_output);
+
         attention_output := make([]f32, len(query_output));
         defer delete(attention_output);
 
-        scores: [1]f32;
+        scores := make([]f32, int(position) + 1);
+        defer delete(scores);
+
+        layer_cache_start := layer * int(model.max_sequence_length) * key_value_width;
         queries_per_kv_head := query_heads / key_value_heads;
+
         for query_head in 0..<query_heads {
             query_start := query_head * head_size;
-            kv_start := (query_head / queries_per_kv_head) * head_size;
+            query := query_output[query_start : query_start + head_size];
+            kv_head_offset := (query_head / queries_per_kv_head) * head_size;
 
-            scores[0] = attention_score(
-                query_output[query_start : query_start + head_size],
-                key_output[kv_start : kv_start + head_size],
-            );
+            for past in 0..<len(scores) {
+                start := layer_cache_start + past * key_value_width + kv_head_offset;
+                key := key_cache[start : start + head_size];
+                scores[past] = attention_score(query, key);
+            }
 
-            softmax(scores[:]);
+            softmax(scores);
 
             for component in 0..<head_size {
-                attention_output[query_start + component] = value_output[kv_start + component] * scores[0];
+                sum := f32(0);
+                for past in 0..<len(scores) {
+                    start := layer_cache_start + past * key_value_width + kv_head_offset;
+                    sum += scores[past] * value_cache[start + component];
+                }
+
+                attention_output[query_start + component] = sum;
             }
         }
 
@@ -255,6 +273,19 @@ forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, sta
         }
     }
 
-    // TODO(garrett): Final RMSnorm
-    // TODO(garrett): Final predictions
+    root_mean_squared_normalization(
+        state,
+        model.final_normalization_weights,
+        normalized_state,
+    );
+
+    // NOTE(garrett): It is up to the caller to manage this memory.
+    logits := make([]f32, model.vocabulary_size);
+    project(
+        normalized_state,
+        model.embeddings,
+        logits,
+    );
+
+    return logits;
 }
