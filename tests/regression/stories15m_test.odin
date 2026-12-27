@@ -16,8 +16,8 @@ stories_15m_greedy_regression :: proc(t: ^testing.T) {
 	data: mem.Dynamic_Arena;
 	mem.dynamic_arena_init(&data);
 	defer mem.dynamic_arena_destroy(&data);
-	allocator := mem.dynamic_arena_allocator(&data);
 
+	allocator := mem.dynamic_arena_allocator(&data);
 	model, model_err := karpathy.load_checkpoint_v0(model_path, allocator);
 	if !testing.expectf(t, model_err == nil, "Could not load %s (%v). See Submodule Setup in README.md.", model_path, model_err) {
 		return;
@@ -31,6 +31,7 @@ stories_15m_greedy_regression :: proc(t: ^testing.T) {
 
 	prompt_ids := llama2.tokenize("Once.", vocabulary);
 	defer delete(prompt_ids);
+
 	expected_prompt := [3]u32{1, 9038, 29889};
 	if !testing.expectf(t, slice.equal(prompt_ids[:], expected_prompt[:]), "Expected prompt IDs %v, got %v", expected_prompt, prompt_ids) {
 		return;

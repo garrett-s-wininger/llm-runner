@@ -2,9 +2,13 @@ package llama2;
 
 import "core:encoding/hex";
 import "core:math";
+import "core:unicode/utf8";
 
 BOS_TOKEN_ID :: u32(1);
 EOS_TOKEN_ID :: u32(2);
+
+@(private="file")
+BYTE_TOKEN_START :: u32(3);
 
 Token :: struct {
     score: f32,
@@ -104,11 +108,24 @@ tokenize :: proc(text: string, vocabulary: []Token) -> [dynamic]u32 {
 
     append(&ids, leading_space);
 
-    for i in 0..<len(text) {
-        index, found := lookup(text[i:i+1], vocabulary[:]);
+    for offset := 0; offset < len(text); {
+        _, width := utf8.decode_rune_in_string(text[offset:]);
+        piece := text[offset : offset + width];
+        offset += width;
+
+        index, found := lookup(piece[:], vocabulary[:]);
         if !found {
-            delete(ids);
-            return nil;
+            for i in 0..<len(piece) {
+                byte_token_id := BYTE_TOKEN_START + u32(piece[i]);
+                if int(byte_token_id) >= len(vocabulary) {
+                    delete(ids);
+                    return nil;
+                }
+
+                append(&ids, byte_token_id);
+            }
+
+            continue;
         }
 
         append(&ids, index);

@@ -59,4 +59,4 @@ After completing the submodule setup, run `make test` from the repository root.
 The suite in `tests/regression` checks the Stories 15M prompt `Once.` and its
 first two greedy predictions against the expected token IDs and scores from
 `llama2.c`. Sampling tests cover temperature scaling and probability
-boundaries with fixed draws.
+boundaries with fixed RNG rolls.
