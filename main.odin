@@ -1,18 +1,33 @@
 package main
 
 import "core:fmt";
+import "core:mem";
 import "core:os";
 
 import "karpathy";
+import "llama2";
 
+ENCODING_SEQUENCE := "Once.";
 MODEL_PATH := "vendor/tinyllamas/stories15M.bin"
 VOCABULARY_PATH := "vendor/llama2/tokenizer.bin"
 
 main :: proc() {
-	model_parameters, model_load_err := karpathy.load_checkpoint_v0(MODEL_PATH);
+	status := run();
+	if status != 0 {
+		os.exit(status);
+	}
+}
+
+run :: proc() -> int {
+	data: mem.Dynamic_Arena;
+	mem.dynamic_arena_init(&data);
+	defer mem.dynamic_arena_destroy(&data);
+	data_allocator := mem.dynamic_arena_allocator(&data);
+
+	model_parameters, model_load_err := karpathy.load_checkpoint_v0(MODEL_PATH, data_allocator);
 	if model_load_err != nil {
 		fmt.eprintln("Failed to load model", MODEL_PATH, "-", model_load_err);
-		os.exit(1);
+		return 1;
 	}
 
 	// NOTE(garrett): Model Metadata
@@ -44,19 +59,31 @@ main :: proc() {
 	fmt.println("First RoPE Embedding (Cosine) Entry:", model_parameters.rotary_position_embedding_cosine[0]);
 	fmt.println("First RoPE Embedding (Sine) Entry:", model_parameters.rotary_position_embedding_sine[0]);
 
-	// NOTE(garrett): We ignore cleanup of the dynamic allocation here and let the OS reclaim it on
-	// program death. When it's appropriate to have more sophisticated management, we should keep
-	// this in mind to avoid leaks.
-	tokens := make([]karpathy.Token, int(model_parameters.vocabulary_size));
-	vocab_load_err := karpathy.load_vocabulary(VOCABULARY_PATH, tokens)
+	tokens := make([]llama2.Token, int(model_parameters.vocabulary_size), data_allocator);
+	vocab_load_err := karpathy.load_vocabulary(VOCABULARY_PATH, tokens, data_allocator);
 	if vocab_load_err != nil {
 		fmt.eprintln("\nFailed to load vocabulary", VOCABULARY_PATH, "-", vocab_load_err);
-		os.exit(1);
+		return 1;
 	}
 
-	// NOTE(garrett): Token Vocabulary
+	// NOTE(garrett): Tokenization
 	fmt.println("");
-	fmt.println("Vocabulary");
-	fmt.println("==========\n");
+	fmt.println("Tokenization");
+	fmt.println("============\n");
 	fmt.println("First Token:", string(tokens[0].text));
+	fmt.print("Sequencing (", ENCODING_SEQUENCE, "): [", sep="");
+
+	token_ids := llama2.tokenize(ENCODING_SEQUENCE, tokens[:]);
+	defer delete(token_ids);
+
+	for i in 0..<len(token_ids) {
+		fmt.print(token_ids[i]);
+
+		if i != len(token_ids) - 1 {
+			fmt.print(", ");
+		}
+	}
+
+	fmt.println("]");
+	return 0;
 }

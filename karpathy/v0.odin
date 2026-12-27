@@ -1,10 +1,12 @@
 package karpathy
 
+import "core:mem";
 import "core:os";
 
-load_checkpoint_v0 :: proc(path: string) -> (params: Model_Parameters, error: os.Error) {
+load_checkpoint_v0 :: proc(path: string, allocator: mem.Allocator) -> (params: Model_Parameters, error: os.Error) {
 	handle := os.open(path, {.Read}) or_return;
 	defer os.close(handle);
+	context.allocator = allocator;
 
 	shape := u32(read_value(handle, u32le) or_return);
 	hidden_layer := u32(read_value(handle, u32le) or_return);

@@ -1,13 +1,10 @@
 package karpathy;
 
+import "core:mem";
 import "core:os";
+import "../llama2";
 
-Token :: struct {
-    score: f32,
-    text: []u8,
-}
-
-load_vocabulary :: proc(path: string, tokens: []Token) -> os.Error {
+load_vocabulary :: proc(path: string, tokens: []llama2.Token, allocator: mem.Allocator) -> os.Error {
     handle := os.open(path, {.Read}) or_return;
     defer os.close(handle);
 
@@ -20,14 +17,11 @@ load_vocabulary :: proc(path: string, tokens: []Token) -> os.Error {
             return os.General_Error.Invalid_File;
         }
 
-        token := Token{
+        token := llama2.Token{
             score = merge_score,
-            text = make([]u8, token_length),
+            text = make([]u8, token_length, allocator),
         };
 
-        // NOTE(garrett): Ignore deletion on failure here and let OS reclaim. When
-        // we get to retries or other mechanisms, we can go ahead and track the
-        // number of tokens we actually read for a proper cleanup.
         _, read_err := os.read_full(handle, token.text[:]);
         if read_err != nil {
             return read_err;
