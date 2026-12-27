@@ -44,3 +44,10 @@ supply a prompt and `-l` to set a different generation limit.
 ```bash
 bin/llm-runner -p "Once upon a time" -l 32
 ```
+
+## Test
+
+After completing the submodule setup, run `make test` from the repository root.
+The suite in `tests/regression` checks the Stories 15M prompt `Once.` and its
+first two greedy predictions against the expected token IDs and scores from
+`llama2.c`.

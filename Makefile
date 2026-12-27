@@ -1,6 +1,9 @@
-.PHONY: all clean
+.PHONY: all clean test
 
 all: bin/llm-runner
+
+test: | bin
+	odin test tests/regression -out:bin/llm-runner-test
 
 clean:
 	rm -rf bin

@@ -72,18 +72,6 @@ parse_generation_limit :: proc(text: string) -> (int, bool) {
 	return limit, true;
 }
 
-highest_scoring_token :: proc(logits: []f32) -> u32 {
-	assert(len(logits) > 0);
-	best := 0;
-	for logit, index in logits {
-		if logit > logits[best] {
-			best = index;
-		}
-	}
-
-	return u32(best);
-}
-
 run :: proc(prompt: string, generation_limit: int) -> int {
 	data: mem.Dynamic_Arena;
 	mem.dynamic_arena_init(&data);
@@ -139,7 +127,7 @@ generate :: proc(
 		logits := llama2.forward_pass(model, token_id, u32(position), inference);
 		if position == len(prompt_ids) - 1 {
 			previous_token_id = token_id;
-			next_token_id = highest_scoring_token(logits);
+			next_token_id = llama2.highest_scoring_token(logits);
 		}
 	}
 
@@ -156,6 +144,6 @@ generate :: proc(
 
 		logits := llama2.forward_pass(model, next_token_id, u32(position), inference);
 		previous_token_id = next_token_id;
-		next_token_id = highest_scoring_token(logits);
+		next_token_id = llama2.highest_scoring_token(logits);
 	}
 }
