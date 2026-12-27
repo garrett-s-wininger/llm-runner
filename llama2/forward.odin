@@ -101,191 +101,118 @@ sigmoid_linear_unit :: proc(x: f32) -> f32 {
     return x / (1 + math.exp(-x));
 }
 
-forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, state, key_cache, value_cache: []f32) -> []f32 {
-    assert(len(state) == int(model.shape));
-    assert(position < model.max_sequence_length);
-    normalized_state := make([]f32, len(state));
-    defer delete(normalized_state);
+@(private="file")
+layer_weights :: proc(weights: []f32, layer, count: int) -> []f32 {
+    start := layer * count;
+    return weights[start : start + count];
+}
 
-    copy_embeddings(token_id, model.embeddings, state);
+@(private="file")
+apply_attention :: proc(model: ^Model_Parameters, inference: ^Inference_State, layer: int, position: u32) {
+    state := inference.token_state;
+    normalized := inference.normalized_state;
+    width := len(state);
+    head_size := inference.head_size;
+    key_value_width := inference.key_value_width;
 
-    for layer in 0..<int(model.transformer_layers) {
-        normalized_start := layer * len(state);
-        root_mean_squared_normalization(
-            state,
-            model.normalization_weights[normalized_start : normalized_start + len(state)],
-            normalized_state
-        );
+    root_mean_squared_normalization(state, layer_weights(model.normalization_weights, layer, width), normalized);
 
-        query_output := make([]f32, len(state));
-        defer delete(query_output);
+    layer_cache_start := layer * int(model.max_sequence_length) * key_value_width;
+    cache_start := layer_cache_start + int(position) * key_value_width;
+    cache_end := cache_start + key_value_width;
+    key := inference.key_cache[cache_start : cache_end];
+    value := inference.value_cache[cache_start : cache_end];
 
-        query_weight_count := len(query_output) * len(normalized_state);
-        query_weight_start := layer * query_weight_count;
-        project(
-            normalized_state,
-            model.query_projection_weights[query_weight_start : query_weight_start + query_weight_count],
-            query_output
-        );
+    query_weight_count := len(inference.query) * width;
+    key_value_weight_count := key_value_width * width;
+    project(normalized, layer_weights(model.query_projection_weights, layer, query_weight_count), inference.query);
+    project(normalized, layer_weights(model.key_projection_weights, layer, key_value_weight_count), key);
+    project(normalized, layer_weights(model.value_projection_weights, layer, key_value_weight_count), value);
 
-        query_heads := int(model.attention_heads);
-        key_value_heads := int(model.key_value_heads);
-        assert(key_value_heads > 0 && query_heads % key_value_heads == 0);
+    cosines := model.rotary_position_embedding_cosine;
+    sines := model.rotary_position_embedding_sine;
+    rotary_position_encode(inference.query, position, head_size, cosines, sines);
+    rotary_position_encode(key, position, head_size, cosines, sines);
 
-        head_size := len(state) / query_heads;
-        key_value_width := key_value_heads * head_size;
-        key_output := make([]f32, key_value_width);
-        defer delete(key_output);
+    scores := inference.attention_scores[:int(position) + 1];
+    for query_head in 0..<int(model.attention_heads) {
+        query_start := query_head * head_size;
+        query := inference.query[query_start : query_start + head_size];
+        key_value_head_offset := (query_head / inference.queries_per_key_value_head) * head_size;
 
-        key_value_weight_count := key_value_width * len(normalized_state);
-        key_value_start := layer * key_value_weight_count;
-        project(
-            normalized_state,
-            model.key_projection_weights[key_value_start : key_value_start + key_value_weight_count],
-            key_output
-        );
+        for past in 0..<len(scores) {
+            start := layer_cache_start + past * key_value_width + key_value_head_offset;
+            cached_key := inference.key_cache[start : start + head_size];
+            scores[past] = attention_score(query, cached_key);
+        }
 
-        value_output := make([]f32, key_value_width);
-        defer delete(value_output);
+        softmax(scores);
 
-        project(
-            normalized_state,
-            model.value_projection_weights[key_value_start : key_value_start + key_value_weight_count],
-            value_output,
-        );
-
-        rotary_position_encode(
-            query_output,
-            position,
-            head_size,
-            model.rotary_position_embedding_cosine,
-            model.rotary_position_embedding_sine
-        );
-
-        rotary_position_encode(
-            key_output,
-            position,
-            head_size,
-            model.rotary_position_embedding_cosine,
-            model.rotary_position_embedding_sine
-        );
-
-        cache_start := (layer * int(model.max_sequence_length) + int(position)) * key_value_width;
-        cache_end := cache_start + key_value_width;
-        copy(key_cache[cache_start : cache_end], key_output);
-        copy(value_cache[cache_start : cache_end], value_output);
-
-        attention_output := make([]f32, len(query_output));
-        defer delete(attention_output);
-
-        scores := make([]f32, int(position) + 1);
-        defer delete(scores);
-
-        layer_cache_start := layer * int(model.max_sequence_length) * key_value_width;
-        queries_per_kv_head := query_heads / key_value_heads;
-
-        for query_head in 0..<query_heads {
-            query_start := query_head * head_size;
-            query := query_output[query_start : query_start + head_size];
-            kv_head_offset := (query_head / queries_per_kv_head) * head_size;
-
+        for component in 0..<head_size {
+            sum := f32(0);
             for past in 0..<len(scores) {
-                start := layer_cache_start + past * key_value_width + kv_head_offset;
-                key := key_cache[start : start + head_size];
-                scores[past] = attention_score(query, key);
+                start := layer_cache_start + past * key_value_width + key_value_head_offset;
+                sum += scores[past] * inference.value_cache[start + component];
             }
 
-            softmax(scores);
-
-            for component in 0..<head_size {
-                sum := f32(0);
-                for past in 0..<len(scores) {
-                    start := layer_cache_start + past * key_value_width + kv_head_offset;
-                    sum += scores[past] * value_cache[start + component];
-                }
-
-                attention_output[query_start + component] = sum;
-            }
-        }
-
-        projected_attention := make([]f32, len(state));
-        defer delete(projected_attention);
-
-        projected_attention_size := len(projected_attention) * len(attention_output);
-        projected_attention_start := layer * projected_attention_size;
-        project(
-            attention_output,
-            model.attention_output_projection_weights[projected_attention_start : projected_attention_start + projected_attention_size],
-            projected_attention
-        );
-
-        for i in 0..<len(projected_attention) {
-            state[i] += projected_attention[i];
-        }
-
-        feed_forward_normalization_start := layer * len(state);
-        root_mean_squared_normalization(
-            state,
-            model.feed_forward_normalization_scales[feed_forward_normalization_start : feed_forward_normalization_start + len(state)],
-            normalized_state,
-        );
-
-        gate_output := make([]f32, int(model.hidden_layer_dimension));
-        defer delete(gate_output);
-
-        gate_weight_count := len(gate_output) * len(normalized_state);
-        gate_start := layer * gate_weight_count;
-        project(
-            normalized_state,
-            model.feed_forward_gate_projection[gate_start : gate_start + gate_weight_count],
-            gate_output,
-        );
-
-        for x, i in gate_output {
-            gate_output[i] = sigmoid_linear_unit(x);
-        }
-
-        up_output := make([]f32, int(model.hidden_layer_dimension));
-        defer delete(up_output);
-
-        project(
-            normalized_state,
-            model.feed_forward_up_projection[gate_start : gate_start + gate_weight_count],
-            up_output,
-        );
-
-        assert(len(gate_output) == len(up_output));
-        for i in 0..<len(gate_output) {
-            gate_output[i] *= up_output[i];
-        }
-
-        down_output := make([]f32, len(state));
-        defer delete(down_output);
-
-        project(
-            gate_output,
-            model.feed_forward_down_projection[gate_start : gate_start + gate_weight_count],
-            down_output,
-        );
-
-        for i in 0..<len(down_output) {
-            state[i] += down_output[i];
+            inference.attention_output[query_start + component] = sum;
         }
     }
 
+    output_weight_count := len(inference.attention_output) * width;
+    project(
+        inference.attention_output,
+        layer_weights(model.attention_output_projection_weights, layer, output_weight_count),
+        inference.projected_output,
+    );
+
+    for i in 0..<width {
+        state[i] += inference.projected_output[i];
+    }
+}
+
+@(private="file")
+apply_feed_forward :: proc(model: ^Model_Parameters, inference: ^Inference_State, layer: int) {
+    state := inference.token_state;
+    normalized := inference.normalized_state;
+    width := len(state);
+    gate := inference.gate_output;
+    up := inference.up_output;
+
     root_mean_squared_normalization(
         state,
+        layer_weights(model.feed_forward_normalization_scales, layer, width),
+        normalized,
+    );
+
+    projection_weight_count := len(gate) * width;
+    project(normalized, layer_weights(model.feed_forward_gate_projection, layer, projection_weight_count), gate);
+    project(normalized, layer_weights(model.feed_forward_up_projection, layer, projection_weight_count), up);
+    for x, i in gate {
+        gate[i] = sigmoid_linear_unit(x) * up[i];
+    }
+
+    project(gate, layer_weights(model.feed_forward_down_projection, layer, projection_weight_count), inference.projected_output);
+    for i in 0..<width {
+        state[i] += inference.projected_output[i];
+    }
+}
+
+forward_pass :: proc(model: ^Model_Parameters, token_id: u32, position: u32, inference: ^Inference_State) -> []f32 {
+    assert(position < model.max_sequence_length);
+    copy_embeddings(token_id, model.embeddings, inference.token_state);
+
+    for layer in 0..<int(model.transformer_layers) {
+        apply_attention(model, inference, layer, position);
+        apply_feed_forward(model, inference, layer);
+    }
+
+    root_mean_squared_normalization(
+        inference.token_state,
         model.final_normalization_weights,
-        normalized_state,
+        inference.normalized_state,
     );
 
-    // NOTE(garrett): It is up to the caller to manage this memory.
-    logits := make([]f32, model.vocabulary_size);
-    project(
-        normalized_state,
-        model.embeddings,
-        logits,
-    );
-
-    return logits;
+    project(inference.normalized_state, model.embeddings, inference.logits);
+    return inference.logits;
 }
