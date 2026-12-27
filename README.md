@@ -37,5 +37,10 @@ make clean
 
 ## Run
 
-Once output, `bin/llm-runner` should be all you need to invoke in order to
-test the runner.
+Run `bin/llm-runner` to generate up to 256 new tokens. The default prompt is
+`One sunny morning, Lily found a tiny bird with a hurt wing.` Use `-p` to
+supply a prompt and `-l` to set a different generation limit.
+
+```bash
+bin/llm-runner -p "Once upon a time" -l 32
+```

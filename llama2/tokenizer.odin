@@ -3,8 +3,8 @@ package llama2;
 import "core:encoding/hex";
 import "core:math";
 
-@(private="file")
 BOS_TOKEN_ID :: u32(1);
+EOS_TOKEN_ID :: u32(2);
 
 Token :: struct {
     score: f32,
@@ -87,7 +87,7 @@ decode_token :: proc(previous_token_id: u32, token: Token, byte_buffer: ^[1]u8) 
     return text;
 }
 
-// NOTE(garrett): The caller owns the returned token IDs.
+// NOTE(garrett): The caller owns the returned token IDs. An unsupported prompt returns nil.
 tokenize :: proc(text: string, vocabulary: []Token) -> [dynamic]u32 {
     ids := make([dynamic]u32, 0, len(text) + 2);
     append(&ids, BOS_TOKEN_ID);
@@ -97,12 +97,19 @@ tokenize :: proc(text: string, vocabulary: []Token) -> [dynamic]u32 {
     }
 
     leading_space, leading_space_found := lookup(" ", vocabulary[:]);
-    assert(leading_space_found);
+    if !leading_space_found {
+        delete(ids);
+        return nil;
+    }
+
     append(&ids, leading_space);
 
     for i in 0..<len(text) {
         index, found := lookup(text[i:i+1], vocabulary[:]);
-        assert(found);
+        if !found {
+            delete(ids);
+            return nil;
+        }
 
         append(&ids, index);
     }

@@ -7,17 +7,69 @@ import "core:os";
 import "karpathy";
 import "llama2";
 
-ENCODING_SEQUENCE := "Once.";
-MODEL_PATH := "vendor/tinyllamas/stories15M.bin"
-VOCABULARY_PATH := "vendor/llama2/tokenizer.bin"
-END_OF_SEQUENCE_TOKEN_ID :: u32(2);
-MAX_GENERATED_TOKENS :: 256;
+MODEL_PATH :: "vendor/tinyllamas/stories15M.bin"
+VOCABULARY_PATH :: "vendor/llama2/tokenizer.bin"
+DEFAULT_PROMPT :: "One sunny morning, Lily found a tiny bird with a hurt wing.";
+DEFAULT_GENERATION_LIMIT :: 256;
 
 main :: proc() {
-	status := run();
+	prompt := DEFAULT_PROMPT;
+	generation_limit := DEFAULT_GENERATION_LIMIT;
+	for i := 1; i < len(os.args); i += 2 {
+		option := os.args[i];
+		if option == "-h" || option == "--help" {
+			fmt.println("Usage: llm-runner [-p PROMPT] [-l LIMIT]");
+			fmt.printf("  -p PROMPT  Prompt text (default %q).\n", DEFAULT_PROMPT);
+			fmt.printf("  -l LIMIT   Maximum new tokens (default %d).\n", DEFAULT_GENERATION_LIMIT);
+			return;
+		}
+
+		if option != "-p" && option != "-l" {
+			fmt.eprintf("Unknown option %q. Use --help for usage.\n", option);
+			os.exit(1);
+		}
+
+		if i + 1 >= len(os.args) {
+			fmt.eprintf("Expected a value for %s.\n", option);
+			os.exit(1);
+		}
+
+		value := os.args[i + 1];
+		if option == "-p" {
+			prompt = value;
+		} else {
+			limit, valid := parse_generation_limit(value);
+			if !valid {
+				fmt.eprintf("The token limit (-l) must be a non-negative integer, got %q.\n", value);
+				os.exit(1);
+			}
+
+			generation_limit = limit;
+		}
+	}
+
+	status := run(prompt, generation_limit);
 	if status != 0 {
 		os.exit(status);
 	}
+}
+
+parse_generation_limit :: proc(text: string) -> (int, bool) {
+	if len(text) == 0 {
+		return 0, false;
+	}
+
+	limit := 0;
+	for i in 0..<len(text) {
+		digit := int(text[i]) - int('0');
+		if digit < 0 || digit > 9 || limit > (max(int) - digit) / 10 {
+			return 0, false;
+		}
+
+		limit = limit * 10 + digit;
+	}
+
+	return limit, true;
 }
 
 highest_scoring_token :: proc(logits: []f32) -> u32 {
@@ -32,7 +84,7 @@ highest_scoring_token :: proc(logits: []f32) -> u32 {
 	return u32(best);
 }
 
-run :: proc() -> int {
+run :: proc(prompt: string, generation_limit: int) -> int {
 	data: mem.Dynamic_Arena;
 	mem.dynamic_arena_init(&data);
 	defer mem.dynamic_arena_destroy(&data);
@@ -51,15 +103,24 @@ run :: proc() -> int {
 		return 1;
 	}
 
-	token_ids := llama2.tokenize(ENCODING_SEQUENCE, tokens);
+	token_ids := llama2.tokenize(prompt, tokens);
+	if token_ids == nil {
+		fmt.eprintln("Could not encode the prompt with this tokenizer.");
+		return 1;
+	}
 	defer delete(token_ids);
 
-	fmt.println("Inference");
-	fmt.println("=========\n");
-	fmt.println("Prompt:", ENCODING_SEQUENCE, "\n");
+	if len(token_ids) > int(model_parameters.max_sequence_length) {
+		fmt.eprintf("Prompt uses %d tokens, but the model only has %d positions.\n",
+			len(token_ids), model_parameters.max_sequence_length);
+		return 1;
+	}
+
+	fmt.println("Prompt:", prompt, "\n");
+	fmt.print(prompt);
 
 	inference := llama2.init_inference_state(&model_parameters, data_allocator);
-	generate(&model_parameters, &inference, token_ids[:], tokens);
+	generate(&model_parameters, &inference, token_ids[:], tokens, generation_limit);
 	fmt.println();
 
 	return 0;
@@ -70,9 +131,10 @@ generate :: proc(
 	inference: ^llama2.Inference_State,
 	prompt_ids: []u32,
 	vocabulary: []llama2.Token,
+	generation_limit: int,
 ) {
 	previous_token_id: u32;
-	next_token_id := END_OF_SEQUENCE_TOKEN_ID;
+	next_token_id := llama2.EOS_TOKEN_ID;
 	for token_id, position in prompt_ids {
 		logits := llama2.forward_pass(model, token_id, u32(position), inference);
 		if position == len(prompt_ids) - 1 {
@@ -82,9 +144,10 @@ generate :: proc(
 	}
 
 	byte_buffer: [1]u8;
-	position_limit := min(len(prompt_ids) + MAX_GENERATED_TOKENS, int(model.max_sequence_length));
+	remaining_positions := int(model.max_sequence_length) - len(prompt_ids);
+	position_limit := len(prompt_ids) + min(generation_limit, remaining_positions);
 	for position := len(prompt_ids); position < position_limit; position += 1 {
-		if next_token_id == END_OF_SEQUENCE_TOKEN_ID {
+		if next_token_id == llama2.BOS_TOKEN_ID || next_token_id == llama2.EOS_TOKEN_ID {
 			break;
 		}
 
